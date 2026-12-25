@@ -17,18 +17,27 @@ static void HookedDidFinishLaunching(id self, SEL _cmd, id application) {
     os_log(TweakLog(), "ApelinHooked %{public}s -[SpringBoard applicationDidFinishLaunching:]", APELIN_BUILD_ID);
 }
 
-// BetterCCBrightness adds two legacy CCUIContinuousSliderView instances.
-// ControlCenter27 paints an additional dark capsule/background behind these
-// sliders. Disable only that background on those two sliders, leaving the
-// regular system brightness slider untouched.
+// BetterCCBrightness adds two legacy sliders to the display controller. Keep
+// the actual instances captured by the controller setters; looking up ivars
+// from the slider object itself cannot work because the slider is not its
+// controller.
+static __weak UIView *GrapeWhitePointSlider;
+static __weak UIView *GrapeNightShiftSlider;
+
+static void (*OriginalSetWhitePointSliderView)(id self, SEL _cmd, UIView *view);
+static void HookedSetWhitePointSliderView(id self, SEL _cmd, UIView *view) {
+    if (OriginalSetWhitePointSliderView) OriginalSetWhitePointSliderView(self, _cmd, view);
+    GrapeWhitePointSlider = view;
+}
+
+static void (*OriginalSetNightShiftSliderView)(id self, SEL _cmd, UIView *view);
+static void HookedSetNightShiftSliderView(id self, SEL _cmd, UIView *view) {
+    if (OriginalSetNightShiftSliderView) OriginalSetNightShiftSliderView(self, _cmd, view);
+    GrapeNightShiftSlider = view;
+}
+
 static BOOL IsBetterCCBExtraSlider(id self) {
-    Class displayController = objc_getClass("CCUIDisplayBackgroundViewController");
-    if (!displayController || ![self isKindOfClass:displayController]) return NO;
-    Ivar whiteIvar = class_getInstanceVariable(displayController, "_whitePointSliderView");
-    Ivar nightIvar = class_getInstanceVariable(displayController, "_nightShiftSliderView");
-    id white = whiteIvar ? object_getIvar(self, whiteIvar) : nil;
-    id night = nightIvar ? object_getIvar(self, nightIvar) : nil;
-    return self == white || self == night;
+    return self == GrapeWhitePointSlider || self == GrapeNightShiftSlider;
 }
 
 static void (*OriginalSliderLayoutSubviews)(id self, SEL _cmd);
@@ -39,9 +48,14 @@ static void HookedSliderLayoutSubviews(id self, SEL _cmd) {
     if ([self respondsToSelector:showBackground]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(self, showBackground, NO);
     }
-    SEL setCornerRadius = sel_registerName("setContinuousCornerRadius:");
-    if ([self respondsToSelector:setCornerRadius]) {
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self, setCornerRadius, [(UIView *)self bounds].size.width * 0.5);
+    UIView *background = nil;
+    SEL backgroundSelector = sel_registerName("backgroundView");
+    if ([self respondsToSelector:backgroundSelector]) {
+        background = ((id (*)(id, SEL))objc_msgSend)(self, backgroundSelector);
+    }
+    if (background && background != self) {
+        background.hidden = YES;
+        background.alpha = 0.0;
     }
 }
 
@@ -51,6 +65,13 @@ __attribute__((constructor)) static void TweakInitialize(void) {
     if (springBoard) {
         MSHookMessageEx(springBoard, @selector(applicationDidFinishLaunching:),
                         (IMP)HookedDidFinishLaunching, (IMP *)&OriginalDidFinishLaunching);
+    }
+    Class displayController = objc_getClass("CCUIDisplayBackgroundViewController");
+    if (displayController) {
+        MSHookMessageEx(displayController, sel_registerName("setWhitePointSliderView:"),
+                        (IMP)HookedSetWhitePointSliderView, (IMP *)&OriginalSetWhitePointSliderView);
+        MSHookMessageEx(displayController, sel_registerName("setNightShiftSliderView:"),
+                        (IMP)HookedSetNightShiftSliderView, (IMP *)&OriginalSetNightShiftSliderView);
     }
     Class sliderClass = objc_getClass("CCUIContinuousSliderView");
     if (sliderClass) {
