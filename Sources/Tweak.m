@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <os/log.h>
 #import <substrate.h>
+#import <objc/message.h>
 
 static os_log_t TweakLog(void) {
     static os_log_t log;
@@ -16,33 +17,31 @@ static void HookedDidFinishLaunching(id self, SEL _cmd, id application) {
     os_log(TweakLog(), "ApelinHooked %{public}s -[SpringBoard applicationDidFinishLaunching:]", APELIN_BUILD_ID);
 }
 
-// BetterCCBrightness uses these views as the independent white-point and
-// Night Shift slider material containers. On the iOS 27 CC implementation the
-// inherited capsule background exposes four dark corner lobes; make the
-// material view itself clip its own rounded surface instead.
-static void (*OriginalSetWhitePointMaterialView)(id self, SEL _cmd, UIView *view);
-static void HookedSetWhitePointMaterialView(id self, SEL _cmd, UIView *view) {
-    if (view) {
-        view.clipsToBounds = YES;
-        view.layer.masksToBounds = YES;
-    }
-    if (OriginalSetWhitePointMaterialView) OriginalSetWhitePointMaterialView(self, _cmd, view);
-    if (view) {
-        view.clipsToBounds = YES;
-        view.layer.masksToBounds = YES;
-    }
+// BetterCCBrightness adds two legacy CCUIContinuousSliderView instances.
+// ControlCenter27 paints an additional dark capsule/background behind these
+// sliders. Disable only that background on those two sliders, leaving the
+// regular system brightness slider untouched.
+static BOOL IsBetterCCBExtraSlider(id self) {
+    Class displayController = objc_getClass("CCUIDisplayBackgroundViewController");
+    if (!displayController || ![self isKindOfClass:displayController]) return NO;
+    Ivar whiteIvar = class_getInstanceVariable(displayController, "_whitePointSliderView");
+    Ivar nightIvar = class_getInstanceVariable(displayController, "_nightShiftSliderView");
+    id white = whiteIvar ? object_getIvar(self, whiteIvar) : nil;
+    id night = nightIvar ? object_getIvar(self, nightIvar) : nil;
+    return self == white || self == night;
 }
 
-static void (*OriginalSetNightShiftMaterialView)(id self, SEL _cmd, UIView *view);
-static void HookedSetNightShiftMaterialView(id self, SEL _cmd, UIView *view) {
-    if (view) {
-        view.clipsToBounds = YES;
-        view.layer.masksToBounds = YES;
+static void (*OriginalSliderLayoutSubviews)(id self, SEL _cmd);
+static void HookedSliderLayoutSubviews(id self, SEL _cmd) {
+    if (OriginalSliderLayoutSubviews) OriginalSliderLayoutSubviews(self, _cmd);
+    if (!IsBetterCCBExtraSlider(self)) return;
+    SEL showBackground = sel_registerName("setBackgroundShown:");
+    if ([self respondsToSelector:showBackground]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, showBackground, NO);
     }
-    if (OriginalSetNightShiftMaterialView) OriginalSetNightShiftMaterialView(self, _cmd, view);
-    if (view) {
-        view.clipsToBounds = YES;
-        view.layer.masksToBounds = YES;
+    SEL setCornerRadius = sel_registerName("setContinuousCornerRadius:");
+    if ([self respondsToSelector:setCornerRadius]) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self, setCornerRadius, [(UIView *)self bounds].size.width * 0.5);
     }
 }
 
@@ -53,11 +52,9 @@ __attribute__((constructor)) static void TweakInitialize(void) {
         MSHookMessageEx(springBoard, @selector(applicationDidFinishLaunching:),
                         (IMP)HookedDidFinishLaunching, (IMP *)&OriginalDidFinishLaunching);
     }
-    Class displayController = objc_getClass("CCUIDisplayBackgroundViewController");
-    if (displayController) {
-        MSHookMessageEx(displayController, @selector(setWhitePointMaterialView:),
-                        (IMP)HookedSetWhitePointMaterialView, (IMP *)&OriginalSetWhitePointMaterialView);
-        MSHookMessageEx(displayController, @selector(setNightShiftMaterialView:),
-                        (IMP)HookedSetNightShiftMaterialView, (IMP *)&OriginalSetNightShiftMaterialView);
+    Class sliderClass = objc_getClass("CCUIContinuousSliderView");
+    if (sliderClass) {
+        MSHookMessageEx(sliderClass, @selector(layoutSubviews),
+                        (IMP)HookedSliderLayoutSubviews, (IMP *)&OriginalSliderLayoutSubviews);
     }
 }
