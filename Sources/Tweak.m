@@ -17,6 +17,7 @@ static __weak UIView *GrapeNightShiftSlider;
 static __weak UIView *GrapeWhitePointMaterial;
 static __weak UIView *GrapeNightShiftMaterial;
 static BOOL GrapeApplying;
+static NSTimeInterval GrapeControlCenterPassThroughGuardUntil;
 
 static UIView *GrapeGetView(id object, const char *name) {
     SEL selector = sel_registerName(name);
@@ -139,6 +140,38 @@ static void GrapeHideC27Background(UIView *view) {
     view.hidden = YES;
     view.alpha = 0;
 }
+
+static BOOL GrapeControlCenterPassThroughGuardActive(void) {
+    return NSProcessInfo.processInfo.systemUptime < GrapeControlCenterPassThroughGuardUntil;
+}
+
+static void (*GrapeOriginalOverlayViewWillAppear)(id, SEL, BOOL);
+static void GrapeOverlayViewWillAppear(id self, SEL cmd, BOOL animated) {
+    // Keep taps made just as Control Center arrives inside its own window.
+    GrapeControlCenterPassThroughGuardUntil = NSProcessInfo.processInfo.systemUptime + 1.0;
+    GrapeOriginalOverlayViewWillAppear(self, cmd, animated);
+}
+
+static BOOL (*GrapeOriginalPassThroughPointInside)(id, SEL, CGPoint, UIEvent *);
+static BOOL GrapePassThroughPointInside(id self, SEL cmd, CGPoint point, UIEvent *event) {
+    BOOL inside = GrapeOriginalPassThroughPointInside(self, cmd, point, event);
+    CGRect bounds = ((UIView *)self).bounds;
+    BOOL inBounds = point.x >= bounds.origin.x && point.x <= bounds.origin.x + bounds.size.width &&
+                    point.y >= bounds.origin.y && point.y <= bounds.origin.y + bounds.size.height;
+    return inside || (GrapeControlCenterPassThroughGuardActive() && inBounds);
+}
+
+static UIView *(*GrapeOriginalPassThroughHitTest)(id, SEL, CGPoint, UIEvent *);
+static UIView *GrapePassThroughHitTest(id self, SEL cmd, CGPoint point, UIEvent *event) {
+    UIView *hit = GrapeOriginalPassThroughHitTest(self, cmd, point, event);
+    if (hit) return hit;
+    CGRect bounds = ((UIView *)self).bounds;
+    BOOL inBounds = point.x >= bounds.origin.x && point.x <= bounds.origin.x + bounds.size.width &&
+                    point.y >= bounds.origin.y && point.y <= bounds.origin.y + bounds.size.height;
+    if (GrapeControlCenterPassThroughGuardActive() && inBounds) return (UIView *)self;
+    return nil;
+}
+
 static void (*GrapeOriginalHolderLayout)(id, SEL);
 static void GrapeHolderLayout(id self, SEL cmd) {
     GrapeOriginalHolderLayout(self, cmd);
@@ -179,6 +212,12 @@ static void GrapeInstallHooks(void) {
                     (IMP)GrapeHolderLayout, (IMP *)&GrapeOriginalHolderLayout);
     GrapeInstallOne("C27SliderResizeBlur", @selector(layoutSubviews),
                     (IMP)GrapeBlurLayout, (IMP *)&GrapeOriginalBlurLayout);
+    GrapeInstallOne("CCUIModularControlCenterOverlayViewController", @selector(viewWillAppear:),
+                    (IMP)GrapeOverlayViewWillAppear, (IMP *)&GrapeOriginalOverlayViewWillAppear);
+    GrapeInstallOne("C27PassThroughView", @selector(pointInside:withEvent:),
+                    (IMP)GrapePassThroughPointInside, (IMP *)&GrapeOriginalPassThroughPointInside);
+    GrapeInstallOne("C27PassThroughView", @selector(hitTest:withEvent:),
+                    (IMP)GrapePassThroughHitTest, (IMP *)&GrapeOriginalPassThroughHitTest);
 }
 
 static void GrapeScheduleRetry(void) {
@@ -189,7 +228,9 @@ static void GrapeScheduleRetry(void) {
         if (!GrapeOriginalWhiteSetter || !GrapeOriginalNightSetter ||
             !GrapeOriginalViewDidLoad || !GrapeOriginalViewDidLayout ||
             !GrapeOriginalViewDidAppear || !GrapeOriginalSliderLayout ||
-            !GrapeOriginalHolderLayout || !GrapeOriginalBlurLayout) GrapeScheduleRetry();
+            !GrapeOriginalHolderLayout || !GrapeOriginalBlurLayout ||
+            !GrapeOriginalOverlayViewWillAppear || !GrapeOriginalPassThroughPointInside ||
+            !GrapeOriginalPassThroughHitTest) GrapeScheduleRetry();
     });
 }
 

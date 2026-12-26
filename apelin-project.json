@@ -1,5 +1,5 @@
 {
-  "displayName": "betterccbrightness",
+  "displayName": "ios27controlfix",
   "autoName": false,
   "schemaVersion": 1,
   "projectID": "26484df7-a8b6-4f95-8f1b-74eb3776290d",
@@ -103,9 +103,9 @@
   },
   "package": {
     "id": "com.qweasdhxy.cc27ningfixbetterccbri",
-    "name": "Apelin Tweak",
-    "version": "0.0.1",
-    "description": "Built on this device with Apelin.",
+    "name": "ios27controlfix",
+    "version": "0.0.2",
+    "description": "Fix Control Center touch-through immediately after opening.",
     "icon": "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png",
     "author": "Apelin User",
     "section": "Tweaks",
