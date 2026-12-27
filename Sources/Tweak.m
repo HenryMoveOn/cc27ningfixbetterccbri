@@ -163,12 +163,101 @@ static void GrapeEnablePassThroughChain(UIView *view) {
     for (UIView *child in view.subviews) GrapeEnablePassThroughChain(child);
 }
 
+static void GrapeLogControlCenterWindows(void);
+
+static void (*GrapeOriginalOverlayViewDidAppear)(id, SEL, BOOL);
+static void GrapeOverlayViewDidAppear(id self, SEL cmd, BOOL animated) {
+    GrapeOriginalOverlayViewDidAppear(self, cmd, animated);
+    GrapeControlCenterPassThroughGuardUntil = NSProcessInfo.processInfo.systemUptime + 1.0;
+    GrapeEnablePassThroughChain(((UIViewController *)self).view);
+}
+
 static void (*GrapeOriginalOverlayViewWillAppear)(id, SEL, BOOL);
 static void GrapeOverlayViewWillAppear(id self, SEL cmd, BOOL animated) {
     // Keep taps made just as Control Center arrives inside its own window.
     GrapeControlCenterPassThroughGuardUntil = NSProcessInfo.processInfo.systemUptime + 1.0;
     GrapeOriginalOverlayViewWillAppear(self, cmd, animated);
     GrapeEnablePassThroughChain(((UIViewController *)self).view);
+    GrapeLogControlCenterWindows();
+}
+
+static void GrapeLogControlCenterWindows(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            os_log(TweakLog(), "CC window level=%.1f hidden=%{public}s class=%{public}s",
+                   window.windowLevel, window.hidden ? "yes" : "no",
+                   NSStringFromClass(window.class).UTF8String);
+        }
+    }
+}
+
+static BOOL GrapeViewTreeContainsPassThrough(UIView *view) {
+    if ([NSStringFromClass(view.class) isEqualToString:@"C27PassThroughView"]) return YES;
+    for (UIView *child in view.subviews) {
+        if (GrapeViewTreeContainsPassThrough(child)) return YES;
+    }
+    return NO;
+}
+
+static BOOL GrapeIsControlCenterWindow(UIWindow *window) {
+    if (!window) return NO;
+    NSString *name = NSStringFromClass(window.class).lowercaseString;
+    if ([name containsString:@"controlcenter"] || [name containsString:@"ccui"]) return YES;
+    return GrapeViewTreeContainsPassThrough(window);
+}
+
+static void (*GrapeOriginalControlCenterWindowSetHidden)(id, SEL, BOOL);
+static void GrapeControlCenterWindowSetHidden(id self, SEL cmd, BOOL hidden) {
+    if (!hidden) {
+        GrapeControlCenterPassThroughGuardUntil = NSProcessInfo.processInfo.systemUptime + 1.0;
+    }
+    GrapeOriginalControlCenterWindowSetHidden(self, cmd, hidden);
+    if (!hidden) ((UIView *)self).userInteractionEnabled = YES;
+}
+
+static BOOL GrapeShouldProtectWindow(UIView *window, CGPoint point) {
+    CGRect bounds = window.bounds;
+    BOOL inBounds = point.x >= bounds.origin.x && point.y >= bounds.origin.y &&
+        point.x < bounds.origin.x + bounds.size.width &&
+        point.y < bounds.origin.y + bounds.size.height;
+    return GrapeControlCenterPassThroughGuardActive() && !window.hidden &&
+        window.alpha > 0.01 && inBounds;
+}
+
+static void (*GrapeOriginalControlCenterWindowSetInteraction)(id, SEL, BOOL);
+static void GrapeControlCenterWindowSetInteraction(id self, SEL cmd, BOOL enabled) {
+    if (!enabled && !((UIView *)self).hidden && GrapeControlCenterPassThroughGuardActive()) {
+        enabled = YES;
+    }
+    GrapeOriginalControlCenterWindowSetInteraction(self, cmd, enabled);
+}
+
+static BOOL (*GrapeOriginalControlCenterWindowPointInside)(id, SEL, CGPoint, UIEvent *);
+static BOOL GrapeControlCenterWindowPointInside(id self, SEL cmd, CGPoint point, UIEvent *event) {
+    return GrapeOriginalControlCenterWindowPointInside(self, cmd, point, event) ||
+        GrapeShouldProtectWindow(self, point);
+}
+
+static UIView *(*GrapeOriginalControlCenterWindowHitTest)(id, SEL, CGPoint, UIEvent *);
+static UIView *GrapeControlCenterWindowHitTest(id self, SEL cmd, CGPoint point, UIEvent *event) {
+    UIView *hit = GrapeOriginalControlCenterWindowHitTest(self, cmd, point, event);
+    if (!hit && GrapeShouldProtectWindow(self, point)) {
+        os_log(TweakLog(), "SBControlCenterWindow fallback hit");
+        return (UIView *)self;
+    }
+    return hit;
+}
+
+static UIView *(*GrapeOriginalWindowHitTest)(id, SEL, CGPoint, UIEvent *);
+static UIView *GrapeWindowHitTest(id self, SEL cmd, CGPoint point, UIEvent *event) {
+    UIView *hit = GrapeOriginalWindowHitTest(self, cmd, point, event);
+    if (!hit && GrapeShouldProtectWindow(self, point) &&
+        GrapeIsControlCenterWindow((UIWindow *)self)) {
+        os_log(TweakLog(), "CC window fallback hit %{public}s", NSStringFromClass([self class]).UTF8String);
+        return (UIView *)self;
+    }
+    return hit;
 }
 
 static void (*GrapeOriginalPassThroughSetUserInteractionEnabled)(id, SEL, BOOL);
@@ -239,6 +328,22 @@ static void GrapeInstallHooks(void) {
                     (IMP)GrapeBlurLayout, (IMP *)&GrapeOriginalBlurLayout);
     GrapeInstallOne("CCUIModularControlCenterOverlayViewController", @selector(viewWillAppear:),
                     (IMP)GrapeOverlayViewWillAppear, (IMP *)&GrapeOriginalOverlayViewWillAppear);
+    GrapeInstallOne("CCUIModularControlCenterOverlayViewController", @selector(viewDidAppear:),
+                    (IMP)GrapeOverlayViewDidAppear, (IMP *)&GrapeOriginalOverlayViewDidAppear);
+    GrapeInstallOne("SBControlCenterWindow", @selector(setUserInteractionEnabled:),
+                    (IMP)GrapeControlCenterWindowSetInteraction,
+                    (IMP *)&GrapeOriginalControlCenterWindowSetInteraction);
+    GrapeInstallOne("SBControlCenterWindow", @selector(pointInside:withEvent:),
+                    (IMP)GrapeControlCenterWindowPointInside,
+                    (IMP *)&GrapeOriginalControlCenterWindowPointInside);
+    GrapeInstallOne("SBControlCenterWindow", @selector(setHidden:),
+                    (IMP)GrapeControlCenterWindowSetHidden,
+                    (IMP *)&GrapeOriginalControlCenterWindowSetHidden);
+    GrapeInstallOne("SBControlCenterWindow", @selector(hitTest:withEvent:),
+                    (IMP)GrapeControlCenterWindowHitTest,
+                    (IMP *)&GrapeOriginalControlCenterWindowHitTest);
+    GrapeInstallOne("UIWindow", @selector(hitTest:withEvent:),
+                    (IMP)GrapeWindowHitTest, (IMP *)&GrapeOriginalWindowHitTest);
     GrapeInstallOne("C27PassThroughView", @selector(setUserInteractionEnabled:),
                     (IMP)GrapePassThroughSetUserInteractionEnabled,
                     (IMP *)&GrapeOriginalPassThroughSetUserInteractionEnabled);
@@ -257,7 +362,11 @@ static void GrapeScheduleRetry(void) {
             !GrapeOriginalViewDidLoad || !GrapeOriginalViewDidLayout ||
             !GrapeOriginalViewDidAppear || !GrapeOriginalSliderLayout ||
             !GrapeOriginalHolderLayout || !GrapeOriginalBlurLayout ||
-            !GrapeOriginalOverlayViewWillAppear || !GrapeOriginalPassThroughSetUserInteractionEnabled ||
+            !GrapeOriginalOverlayViewWillAppear || !GrapeOriginalOverlayViewDidAppear ||
+            !GrapeOriginalControlCenterWindowSetInteraction ||
+            !GrapeOriginalControlCenterWindowPointInside || !GrapeOriginalControlCenterWindowSetHidden ||
+            !GrapeOriginalControlCenterWindowHitTest || !GrapeOriginalWindowHitTest ||
+            !GrapeOriginalPassThroughSetUserInteractionEnabled ||
             !GrapeOriginalPassThroughPointInside ||
             !GrapeOriginalPassThroughHitTest) GrapeScheduleRetry();
     });
