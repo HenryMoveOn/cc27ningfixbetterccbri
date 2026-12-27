@@ -145,11 +145,36 @@ static BOOL GrapeControlCenterPassThroughGuardActive(void) {
     return NSProcessInfo.processInfo.systemUptime < GrapeControlCenterPassThroughGuardUntil;
 }
 
+static BOOL GrapeIsC27PassThroughView(UIView *view) {
+    return view && [NSStringFromClass(view.class) isEqualToString:@"C27PassThroughView"];
+}
+
+static void GrapeEnablePassThroughChain(UIView *view) {
+    if (!GrapeControlCenterPassThroughGuardActive() || !view) return;
+    if (GrapeIsC27PassThroughView(view)) {
+        // UIKit returns nil before pointInside:/hitTest: when interaction is disabled.
+        // ControlCenter uses this view as its temporary event boundary.
+        view.userInteractionEnabled = YES;
+        for (UIView *parent = view.superview; parent; parent = parent.superview) {
+            if (!parent.hidden && parent.alpha > 0.0) parent.userInteractionEnabled = YES;
+        }
+        return;
+    }
+    for (UIView *child in view.subviews) GrapeEnablePassThroughChain(child);
+}
+
 static void (*GrapeOriginalOverlayViewWillAppear)(id, SEL, BOOL);
 static void GrapeOverlayViewWillAppear(id self, SEL cmd, BOOL animated) {
     // Keep taps made just as Control Center arrives inside its own window.
     GrapeControlCenterPassThroughGuardUntil = NSProcessInfo.processInfo.systemUptime + 1.0;
     GrapeOriginalOverlayViewWillAppear(self, cmd, animated);
+    GrapeEnablePassThroughChain(((UIViewController *)self).view);
+}
+
+static void (*GrapeOriginalPassThroughSetUserInteractionEnabled)(id, SEL, BOOL);
+static void GrapePassThroughSetUserInteractionEnabled(id self, SEL cmd, BOOL enabled) {
+    if (!enabled && GrapeControlCenterPassThroughGuardActive()) enabled = YES;
+    GrapeOriginalPassThroughSetUserInteractionEnabled(self, cmd, enabled);
 }
 
 static BOOL (*GrapeOriginalPassThroughPointInside)(id, SEL, CGPoint, UIEvent *);
@@ -214,6 +239,9 @@ static void GrapeInstallHooks(void) {
                     (IMP)GrapeBlurLayout, (IMP *)&GrapeOriginalBlurLayout);
     GrapeInstallOne("CCUIModularControlCenterOverlayViewController", @selector(viewWillAppear:),
                     (IMP)GrapeOverlayViewWillAppear, (IMP *)&GrapeOriginalOverlayViewWillAppear);
+    GrapeInstallOne("C27PassThroughView", @selector(setUserInteractionEnabled:),
+                    (IMP)GrapePassThroughSetUserInteractionEnabled,
+                    (IMP *)&GrapeOriginalPassThroughSetUserInteractionEnabled);
     GrapeInstallOne("C27PassThroughView", @selector(pointInside:withEvent:),
                     (IMP)GrapePassThroughPointInside, (IMP *)&GrapeOriginalPassThroughPointInside);
     GrapeInstallOne("C27PassThroughView", @selector(hitTest:withEvent:),
@@ -229,7 +257,8 @@ static void GrapeScheduleRetry(void) {
             !GrapeOriginalViewDidLoad || !GrapeOriginalViewDidLayout ||
             !GrapeOriginalViewDidAppear || !GrapeOriginalSliderLayout ||
             !GrapeOriginalHolderLayout || !GrapeOriginalBlurLayout ||
-            !GrapeOriginalOverlayViewWillAppear || !GrapeOriginalPassThroughPointInside ||
+            !GrapeOriginalOverlayViewWillAppear || !GrapeOriginalPassThroughSetUserInteractionEnabled ||
+            !GrapeOriginalPassThroughPointInside ||
             !GrapeOriginalPassThroughHitTest) GrapeScheduleRetry();
     });
 }
